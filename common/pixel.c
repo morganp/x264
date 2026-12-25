@@ -615,6 +615,20 @@ INTRA_MBCMP( sad, 16x16,  v, h, dc,  , _neon, _neon )
 INTRA_MBCMP(satd, 16x16,  v, h, dc,  , _neon, _neon )
 #endif
 
+#if HIGH_BIT_DEPTH && HAVE_AARCH64
+// NEON comparison with C prediction: there is no high bit depth NEON for all the predictors.
+INTRA_MBCMP_8x8( sad, _neon, _c )
+INTRA_MBCMP_8x8(sa8d, _neon, _c )
+INTRA_MBCMP( sad,  4x4,   v, h, dc,  , _neon, _c )
+INTRA_MBCMP(satd,  4x4,   v, h, dc,  , _neon, _c )
+INTRA_MBCMP( sad,  8x8,  dc, h,  v, c, _neon, _c )
+INTRA_MBCMP(satd,  8x8,  dc, h,  v, c, _neon, _c )
+INTRA_MBCMP( sad,  8x16, dc, h,  v, c, _neon, _c )
+INTRA_MBCMP(satd,  8x16, dc, h,  v, c, _neon, _c )
+INTRA_MBCMP( sad, 16x16,  v, h, dc,  , _neon, _c )
+INTRA_MBCMP(satd, 16x16,  v, h, dc,  , _neon, _c )
+#endif
+
 // No C implementation of intra_satd_x9. See checkasm for its behavior,
 // or see mb_analyse_intra for the entirely different algorithm we
 // use when lacking an asm implementation of it.
@@ -1105,6 +1119,17 @@ void x264_pixel_init( uint32_t cpu, x264_pixel_function_t *pixf )
         INIT4(hadamard_ac, _neon);
         pixf->ssim_4x4x2_core    = x264_pixel_ssim_4x4x2_core_neon;
         pixf->ssim_end4 = x264_pixel_ssim_end4_neon;
+
+        pixf->intra_sad_x3_4x4    = intra_sad_x3_4x4_neon;
+        pixf->intra_satd_x3_4x4   = intra_satd_x3_4x4_neon;
+        pixf->intra_sad_x3_8x8    = intra_sad_x3_8x8_neon;
+        pixf->intra_sa8d_x3_8x8   = intra_sa8d_x3_8x8_neon;
+        pixf->intra_sad_x3_8x8c   = intra_sad_x3_8x8c_neon;
+        pixf->intra_satd_x3_8x8c  = intra_satd_x3_8x8c_neon;
+        pixf->intra_sad_x3_8x16c  = intra_sad_x3_8x16c_neon;
+        pixf->intra_satd_x3_8x16c = intra_satd_x3_8x16c_neon;
+        pixf->intra_sad_x3_16x16  = intra_sad_x3_16x16_neon;
+        pixf->intra_satd_x3_16x16 = intra_satd_x3_16x16_neon;
     }
 #if HAVE_SVE
     if( cpu&X264_CPU_SVE )
