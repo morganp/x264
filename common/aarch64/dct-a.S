@@ -79,6 +79,16 @@ endconst
     sub         \b,  \b,  \t1
 .endm
 
+// First part of IDCT (minus final SUMSUB_BA)
+.macro IDCT_1D d4 d5 d6 d7 d0 d1 d2 d3
+    SUMSUB_AB   \d4, \d5, \d0, \d2
+    sshr        \d7, \d1, #1
+    sshr        \d6, \d3, #1
+    sub         \d7, \d7, \d3
+    add         \d6, \d6, \d1
+.endm
+
+#if BIT_DEPTH == 8
 
 function dct4x4dc_neon, export=1
     ld1         {v0.4h,v1.4h,v2.4h,v3.4h}, [x0]
@@ -213,6 +223,7 @@ function sub16x16_dct_neon, export=1
     b           sub8x4_dct_neon
 endfunc
 
+#endif // BIT_DEPTH == 8
 
 .macro DCT8_1D type
     SUMSUB_AB   v18.8h, v17.8h, v3.8h,  v4.8h   // s34/d34
@@ -244,6 +255,8 @@ endfunc
     SUMSUB_SHR  1, v2.8h,  v6.8h,  v26.8h, v27.8h, v18.8h, v19.8h
     SUMSUB_SHR2 2, v3.8h,  v5.8h,  v30.8h, v29.8h, v20.8h, v21.8h
 .endm
+
+#if BIT_DEPTH == 8
 
 function sub8x8_dct8_neon, export=1
     mov         x3, #FENC_STRIDE
@@ -297,15 +310,6 @@ function sub16x16_dct8_neon, export=1
     b           X(sub8x8_dct8_neon)
 endfunc
 
-
-// First part of IDCT (minus final SUMSUB_BA)
-.macro IDCT_1D d4 d5 d6 d7 d0 d1 d2 d3
-    SUMSUB_AB   \d4, \d5, \d0, \d2
-    sshr        \d7, \d1, #1
-    sshr        \d6, \d3, #1
-    sub         \d7, \d7, \d3
-    add         \d6, \d6, \d1
-.endm
 
 function add4x4_idct_neon, export=1
     mov         x2, #FDEC_STRIDE
@@ -678,6 +682,586 @@ function sub8x16_dct_dc_neon, export=1
     st1         {v0.8h}, [x0]
     ret
 endfunc
+
+#else // BIT_DEPTH == 10
+
+// The residual of 10 bit pixels needs 11 bits. One 4x4 pass multiplies the range by at most 6 and one
+// 8x8 pass by at most 8, so the first forward pass fits in 16 bits and only the end of the second pass
+// needs 32 bits. The inverse transforms work in 32 bits, since dequantized coefficients exceed 16 bits.
+
+function dct4x4dc_neon, export=1
+    ld1         {v0.4s,v1.4s,v2.4s,v3.4s}, [x0]
+    movi        v31.4s, #1
+    SUMSUB_AB   v4.4s,  v5.4s,  v0.4s,  v1.4s
+    SUMSUB_AB   v6.4s,  v7.4s,  v2.4s,  v3.4s
+    SUMSUB_AB   v0.4s,  v2.4s,  v4.4s,  v6.4s
+    SUMSUB_AB   v3.4s,  v1.4s,  v5.4s,  v7.4s
+    transpose   v4.4s,  v6.4s,  v0.4s,  v2.4s
+    transpose   v5.4s,  v7.4s,  v1.4s,  v3.4s
+    SUMSUB_AB   v0.4s,  v2.4s,  v4.4s,  v6.4s
+    SUMSUB_AB   v1.4s,  v3.4s,  v5.4s,  v7.4s
+    transpose   v4.2d,  v5.2d,  v0.2d,  v1.2d
+    transpose   v6.2d,  v7.2d,  v2.2d,  v3.2d
+    add         v16.4s, v4.4s,  v31.4s
+    add         v17.4s, v6.4s,  v31.4s
+    srhadd      v0.4s,  v4.4s,  v5.4s
+    shsub       v1.4s,  v16.4s, v5.4s
+    shsub       v2.4s,  v17.4s, v7.4s
+    srhadd      v3.4s,  v6.4s,  v7.4s
+    st1         {v0.4s,v1.4s,v2.4s,v3.4s}, [x0]
+    ret
+endfunc
+
+function idct4x4dc_neon, export=1
+    ld1         {v0.4s,v1.4s,v2.4s,v3.4s}, [x0]
+    SUMSUB_AB   v4.4s,  v5.4s,  v0.4s,  v1.4s
+    SUMSUB_AB   v6.4s,  v7.4s,  v2.4s,  v3.4s
+    SUMSUB_AB   v0.4s,  v2.4s,  v4.4s,  v6.4s
+    SUMSUB_AB   v3.4s,  v1.4s,  v5.4s,  v7.4s
+    transpose   v4.4s,  v6.4s,  v0.4s,  v2.4s
+    transpose   v5.4s,  v7.4s,  v1.4s,  v3.4s
+    SUMSUB_AB   v0.4s,  v2.4s,  v4.4s,  v6.4s
+    SUMSUB_AB   v1.4s,  v3.4s,  v5.4s,  v7.4s
+    transpose   v4.2d,  v5.2d,  v0.2d,  v1.2d
+    transpose   v6.2d,  v7.2d,  v2.2d,  v3.2d
+    SUMSUB_AB   v0.4s,  v1.4s,  v4.4s,  v5.4s
+    SUMSUB_AB   v3.4s,  v2.4s,  v6.4s,  v7.4s
+    st1         {v0.4s,v1.4s,v2.4s,v3.4s}, [x0]
+    ret
+endfunc
+
+function sub4x4_dct_neon, export=1
+    mov         x3, #FENC_STRIDE*2
+    mov         x4, #FDEC_STRIDE*2
+    ld1         {v0.4h}, [x1], x3
+    ld1         {v1.4h}, [x2], x4
+    ld1         {v2.4h}, [x1], x3
+    sub         v16.4h, v0.4h,  v1.4h
+    ld1         {v3.4h}, [x2], x4
+    ld1         {v4.4h}, [x1], x3
+    sub         v17.4h, v2.4h,  v3.4h
+    ld1         {v5.4h}, [x2], x4
+    ld1         {v6.4h}, [x1], x3
+    sub         v18.4h, v4.4h,  v5.4h
+    ld1         {v7.4h}, [x2], x4
+    sub         v19.4h, v6.4h,  v7.4h
+
+    DCT_1D      v0.4h, v1.4h, v2.4h, v3.4h, v16.4h, v17.4h, v18.4h, v19.4h
+    transpose4x4.h v0, v1, v2, v3, v4, v5, v6, v7
+
+    SUMSUB_AB   v16.4h, v19.4h, v0.4h,  v3.4h
+    SUMSUB_AB   v17.4h, v18.4h, v1.4h,  v2.4h
+    add         v22.4h, v19.4h, v19.4h
+    add         v21.4h, v18.4h, v18.4h
+    saddl       v4.4s,  v16.4h, v17.4h
+    saddl       v5.4s,  v22.4h, v18.4h
+    ssubl       v6.4s,  v16.4h, v17.4h
+    ssubl       v7.4s,  v19.4h, v21.4h
+    st1         {v4.4s,v5.4s,v6.4s,v7.4s}, [x0]
+    ret
+endfunc
+
+function sub8x4_dct_neon
+    ld1         {v0.8h}, [x1], x3
+    ld1         {v1.8h}, [x2], x4
+    ld1         {v2.8h}, [x1], x3
+    sub         v16.8h, v0.8h,  v1.8h
+    ld1         {v3.8h}, [x2], x4
+    ld1         {v4.8h}, [x1], x3
+    sub         v17.8h, v2.8h,  v3.8h
+    ld1         {v5.8h}, [x2], x4
+    ld1         {v6.8h}, [x1], x3
+    sub         v18.8h, v4.8h,  v5.8h
+    ld1         {v7.8h}, [x2], x4
+    sub         v19.8h, v6.8h,  v7.8h
+
+    DCT_1D      v0.8h, v1.8h, v2.8h, v3.8h, v16.8h, v17.8h, v18.8h, v19.8h
+    transpose4x8.h v0, v1, v2, v3, v4, v5, v6, v7
+
+    SUMSUB_AB   v16.8h, v19.8h, v0.8h,  v3.8h
+    SUMSUB_AB   v17.8h, v18.8h, v1.8h,  v2.8h
+    add         v22.8h, v19.8h, v19.8h
+    add         v21.8h, v18.8h, v18.8h
+    saddl       v0.4s,  v16.4h, v17.4h
+    saddl       v1.4s,  v22.4h, v18.4h
+    ssubl       v2.4s,  v16.4h, v17.4h
+    ssubl       v3.4s,  v19.4h, v21.4h
+    saddl2      v4.4s,  v16.8h, v17.8h
+    saddl2      v5.4s,  v22.8h, v18.8h
+    ssubl2      v6.4s,  v16.8h, v17.8h
+    ssubl2      v7.4s,  v19.8h, v21.8h
+    st1         {v0.4s,v1.4s,v2.4s,v3.4s}, [x0], #64
+    st1         {v4.4s,v5.4s,v6.4s,v7.4s}, [x0], #64
+    ret
+endfunc
+
+function sub8x8_dct_neon, export=1
+    mov         x5,  x30
+    mov         x3, #FENC_STRIDE*2
+    mov         x4, #FDEC_STRIDE*2
+    bl          sub8x4_dct_neon
+    mov         x30, x5
+    b           sub8x4_dct_neon
+endfunc
+
+function sub16x16_dct_neon, export=1
+    mov         x5,  x30
+    mov         x3, #FENC_STRIDE*2
+    mov         x4, #FDEC_STRIDE*2
+    bl          sub8x4_dct_neon
+    bl          sub8x4_dct_neon
+    sub         x1, x1, #8*FENC_STRIDE*2-16
+    sub         x2, x2, #8*FDEC_STRIDE*2-16
+    bl          sub8x4_dct_neon
+    bl          sub8x4_dct_neon
+    sub         x1, x1, #16
+    sub         x2, x2, #16
+    bl          sub8x4_dct_neon
+    bl          sub8x4_dct_neon
+    sub         x1, x1, #8*FENC_STRIDE*2-16
+    sub         x2, x2, #8*FDEC_STRIDE*2-16
+    bl          sub8x4_dct_neon
+    mov         x30, x5
+    b           sub8x4_dct_neon
+endfunc
+
+// Odd half of the second 8x8 pass. The intermediates reach 56 * 1023, so all of it is in 32 bits.
+// out: a4 = dst1, a5 = dst3, a6 = dst5, a7 = dst7
+.macro DCT8_ODD_4S a4 a5 a6 a7 d07 d16 d25 d34 t0 t1
+    SUMSUB_AB   \a4\().4s,  \a7\().4s,  \d16\().4s, \d25\().4s
+    SUMSUB_AB   \a6\().4s,  \a5\().4s,  \d07\().4s, \d34\().4s
+    add         \a4\().4s,  \a4\().4s,  \d07\().4s
+    add         \a7\().4s,  \a7\().4s,  \d34\().4s
+    sub         \a5\().4s,  \a5\().4s,  \d25\().4s
+    sub         \a6\().4s,  \a6\().4s,  \d16\().4s
+    sshr        \d25\().4s, \d25\().4s, #1
+    sshr        \d16\().4s, \d16\().4s, #1
+    ssra        \a4\().4s,  \d07\().4s, #1
+    ssra        \a7\().4s,  \d34\().4s, #1
+    sub         \a5\().4s,  \a5\().4s,  \d25\().4s
+    sub         \a6\().4s,  \a6\().4s,  \d16\().4s
+    SUMSUB_SHR  2, \a4\().4s, \a7\().4s, \a4\().4s, \a7\().4s, \t0\().4s, \t1\().4s
+    SUMSUB_SHR2 2, \a5\().4s, \a6\().4s, \a6\().4s, \a5\().4s, \t0\().4s, \t1\().4s
+.endm
+
+function sub8x8_dct8_neon, export=1
+    mov         x3, #FENC_STRIDE*2
+    mov         x4, #FDEC_STRIDE*2
+    ld1         {v16.8h}, [x1], x3
+    ld1         {v17.8h}, [x2], x4
+    ld1         {v18.8h}, [x1], x3
+    ld1         {v19.8h}, [x2], x4
+    sub         v0.8h,  v16.8h, v17.8h
+    ld1         {v20.8h}, [x1], x3
+    ld1         {v21.8h}, [x2], x4
+    sub         v1.8h,  v18.8h, v19.8h
+    ld1         {v22.8h}, [x1], x3
+    ld1         {v23.8h}, [x2], x4
+    sub         v2.8h,  v20.8h, v21.8h
+    ld1         {v24.8h}, [x1], x3
+    ld1         {v25.8h}, [x2], x4
+    sub         v3.8h,  v22.8h, v23.8h
+    ld1         {v26.8h}, [x1], x3
+    ld1         {v27.8h}, [x2], x4
+    sub         v4.8h,  v24.8h, v25.8h
+    ld1         {v28.8h}, [x1], x3
+    ld1         {v29.8h}, [x2], x4
+    sub         v5.8h,  v26.8h, v27.8h
+    ld1         {v30.8h}, [x1], x3
+    ld1         {v31.8h}, [x2], x4
+    sub         v6.8h,  v28.8h, v29.8h
+    sub         v7.8h,  v30.8h, v31.8h
+
+    DCT8_1D     row
+    transpose8x8.h v0, v1, v2, v3, v4, v5, v6, v7, v30, v31
+
+    add         v16.8h, v0.8h,  v7.8h           // s07
+    add         v17.8h, v1.8h,  v6.8h           // s16
+    add         v18.8h, v2.8h,  v5.8h           // s25
+    add         v19.8h, v3.8h,  v4.8h           // s34
+    ssubl       v20.4s, v0.4h,  v7.4h           // d07
+    ssubl       v21.4s, v1.4h,  v6.4h           // d16
+    ssubl       v22.4s, v2.4h,  v5.4h           // d25
+    ssubl       v23.4s, v3.4h,  v4.4h           // d34
+    ssubl2      v24.4s, v0.8h,  v7.8h
+    ssubl2      v25.4s, v1.8h,  v6.8h
+    ssubl2      v26.4s, v2.8h,  v5.8h
+    ssubl2      v27.4s, v3.8h,  v4.8h
+
+    SUMSUB_AB   v0.8h,  v2.8h,  v16.8h, v19.8h  // a0/a2, at most 32 * 1023
+    SUMSUB_AB   v1.8h,  v3.8h,  v17.8h, v18.8h  // a1/a3
+    sshr        v5.8h,  v2.8h,  #1
+    sshr        v4.8h,  v3.8h,  #1
+    saddl       v16.4s, v0.4h,  v1.4h
+    saddl2      v17.4s, v0.8h,  v1.8h
+    ssubl       v18.4s, v0.4h,  v1.4h
+    ssubl2      v19.4s, v0.8h,  v1.8h
+    saddl       v28.4s, v2.4h,  v4.4h
+    saddl2      v29.4s, v2.8h,  v4.8h
+    ssubl       v30.4s, v5.4h,  v3.4h
+    ssubl2      v31.4s, v5.8h,  v3.8h
+    stp         q16, q17, [x0]
+    stp         q28, q29, [x0, #2*32]
+    stp         q18, q19, [x0, #4*32]
+    stp         q30, q31, [x0, #6*32]
+
+    DCT8_ODD_4S v0,  v1,  v2,  v3,  v20, v21, v22, v23, v4, v5
+    DCT8_ODD_4S v16, v17, v18, v19, v24, v25, v26, v27, v6, v7
+    stp         q0,  q16, [x0, #1*32]
+    stp         q1,  q17, [x0, #3*32]
+    stp         q2,  q18, [x0, #5*32]
+    stp         q3,  q19, [x0, #7*32]
+    add         x0,  x0,  #8*32
+    ret
+endfunc
+
+function sub16x16_dct8_neon, export=1
+    mov         x7,  x30
+    bl          X(sub8x8_dct8_neon)
+    sub         x1,  x1,  #FENC_STRIDE*2*8 - 16
+    sub         x2,  x2,  #FDEC_STRIDE*2*8 - 16
+    bl          X(sub8x8_dct8_neon)
+    sub         x1,  x1,  #16
+    sub         x2,  x2,  #16
+    bl          X(sub8x8_dct8_neon)
+    mov         x30, x7
+    sub         x1,  x1,  #FENC_STRIDE*2*8 - 16
+    sub         x2,  x2,  #FDEC_STRIDE*2*8 - 16
+    b           X(sub8x8_dct8_neon)
+endfunc
+
+// The narrowing saturates, so the result is exact for all 32 bit input: the pixel is clipped anyway.
+.macro IDCT4x4_4S v0 v1 v2 v3 t0 t1 t2 t3
+    IDCT_1D     \t0\().4s, \t1\().4s, \t2\().4s, \t3\().4s, \v0\().4s, \v1\().4s, \v2\().4s, \v3\().4s
+    SUMSUB_AB   \v0\().4s, \v3\().4s, \t0\().4s, \t2\().4s
+    SUMSUB_AB   \v1\().4s, \v2\().4s, \t1\().4s, \t3\().4s
+    transpose4x4.s \v0, \v1, \v2, \v3, \t0, \t1, \t2, \t3
+    IDCT_1D     \t0\().4s, \t1\().4s, \t2\().4s, \t3\().4s, \v0\().4s, \v1\().4s, \v2\().4s, \v3\().4s
+    SUMSUB_AB   \v0\().4s, \v3\().4s, \t0\().4s, \t2\().4s
+    SUMSUB_AB   \v1\().4s, \v2\().4s, \t1\().4s, \t3\().4s
+.endm
+
+.macro ADD_CLIP a b
+    sqadd       \a\().8h, \a\().8h, \b\().8h
+    smax        \a\().8h, \a\().8h, v30.8h
+    smin        \a\().8h, \a\().8h, v31.8h
+.endm
+
+function add4x4_idct_neon, export=1
+    mov         x2, #FDEC_STRIDE*2
+    mov         x3, x0
+    ld1         {v0.4s,v1.4s,v2.4s,v3.4s}, [x1]
+    movi        v30.8h, #0
+    mvni        v31.8h, #0xfc, lsl #8
+
+    IDCT4x4_4S  v0, v1, v2, v3, v4, v5, v6, v7
+
+    ld1         {v16.d}[0], [x3], x2
+    ld1         {v16.d}[1], [x3], x2
+    ld1         {v17.d}[0], [x3], x2
+    ld1         {v17.d}[1], [x3]
+    sqrshrn     v0.4h,  v0.4s,  #6
+    sqrshrn     v2.4h,  v2.4s,  #6
+    sqrshrn2    v0.8h,  v1.4s,  #6
+    sqrshrn2    v2.8h,  v3.4s,  #6
+    ADD_CLIP    v16, v0
+    ADD_CLIP    v17, v2
+    st1         {v16.d}[0], [x0], x2
+    st1         {v16.d}[1], [x0], x2
+    st1         {v17.d}[0], [x0], x2
+    st1         {v17.d}[1], [x0]
+    ret
+endfunc
+
+function add8x4_idct_neon
+    ld1         {v0.4s,v1.4s,v2.4s,v3.4s},     [x1], #64
+    ld1         {v16.4s,v17.4s,v18.4s,v19.4s}, [x1], #64
+    mov         x3, x0
+
+    IDCT4x4_4S  v0,  v1,  v2,  v3,  v4,  v5,  v6,  v7
+    IDCT4x4_4S  v16, v17, v18, v19, v20, v21, v22, v23
+
+    ld1         {v4.8h}, [x3], x2
+    sqrshrn     v0.4h,  v0.4s,  #6
+    ld1         {v5.8h}, [x3], x2
+    sqrshrn     v1.4h,  v1.4s,  #6
+    ld1         {v6.8h}, [x3], x2
+    sqrshrn     v2.4h,  v2.4s,  #6
+    ld1         {v7.8h}, [x3]
+    sqrshrn     v3.4h,  v3.4s,  #6
+    sqrshrn2    v0.8h,  v16.4s, #6
+    sqrshrn2    v1.8h,  v17.4s, #6
+    sqrshrn2    v2.8h,  v18.4s, #6
+    sqrshrn2    v3.8h,  v19.4s, #6
+    ADD_CLIP    v4, v0
+    ADD_CLIP    v5, v1
+    ADD_CLIP    v6, v2
+    ADD_CLIP    v7, v3
+    st1         {v4.8h}, [x0], x2
+    st1         {v5.8h}, [x0], x2
+    st1         {v6.8h}, [x0], x2
+    st1         {v7.8h}, [x0], x2
+    ret
+endfunc
+
+function add8x8_idct_neon, export=1
+    mov             x2, #FDEC_STRIDE*2
+    movi            v30.8h, #0
+    mvni            v31.8h, #0xfc, lsl #8
+    mov             x5,  x30
+    bl              add8x4_idct_neon
+    mov             x30, x5
+    b               add8x4_idct_neon
+endfunc
+
+function add16x16_idct_neon, export=1
+    mov             x2, #FDEC_STRIDE*2
+    movi            v30.8h, #0
+    mvni            v31.8h, #0xfc, lsl #8
+    mov             x5,  x30
+    bl              add8x4_idct_neon
+    bl              add8x4_idct_neon
+    sub             x0, x0, #8*FDEC_STRIDE*2-16
+    bl              add8x4_idct_neon
+    bl              add8x4_idct_neon
+    sub             x0, x0, #16
+    bl              add8x4_idct_neon
+    bl              add8x4_idct_neon
+    sub             x0, x0, #8*FDEC_STRIDE*2-16
+    bl              add8x4_idct_neon
+    mov             x30, x5
+    b               add8x4_idct_neon
+endfunc
+
+// In place 8 point IDCT of 4 columns, with v0-v3 as temporaries
+.macro IDCT8_1D_4S r0 r1 r2 r3 r4 r5 r6 r7
+    SUMSUB_AB   v0.4s,  v1.4s,  \r0\().4s, \r4\().4s                                // a0/a2
+    SUMSUB_SHR  1, v2.4s, v3.4s, \r2\().4s, \r6\().4s, \r0\().4s, \r4\().4s         // a6/a4
+    SUMSUB_AB   \r0\().4s, \r2\().4s, \r5\().4s, \r3\().4s
+    SUMSUB_15   \r0\().4s, \r2\().4s, \r1\().4s, \r7\().4s, \r4\().4s, \r6\().4s    // a7/a1
+    SUMSUB_AB   \r6\().4s, \r7\().4s, \r7\().4s, \r1\().4s
+    SUMSUB_15   \r7\().4s, \r6\().4s, \r5\().4s, \r3\().4s, \r4\().4s, \r1\().4s    // a5/a3
+
+    SUMSUB_SHR  2, \r5\().4s, \r6\().4s, \r6\().4s, \r7\().4s, \r3\().4s, \r1\().4s // b3/b5
+    SUMSUB_SHR2 2, \r4\().4s, \r7\().4s, \r0\().4s, \r2\().4s, \r3\().4s, \r1\().4s // b1/b7
+
+    SUMSUB_AB   \r2\().4s, v2.4s,     v0.4s,     v2.4s                              // b0/b6
+    SUMSUB_AB   \r3\().4s, v3.4s,     v1.4s,     v3.4s                              // b2/b4
+
+    SUMSUB_AB   \r0\().4s, \r7\().4s, \r2\().4s, \r7\().4s
+    SUMSUB_AB   \r1\().4s, \r6\().4s, \r3\().4s, \r6\().4s
+    SUMSUB_AB   \r2\().4s, \r5\().4s, v3.4s,     \r5\().4s
+    SUMSUB_AB   \r3\().4s, \r4\().4s, v2.4s,     \r4\().4s
+.endm
+
+function add8x8_idct8_neon, export=1
+    mov         x2,  #FDEC_STRIDE*2
+    mov         x3,  x0
+    ldp         q16, q24, [x1]
+    ldp         q17, q25, [x1, #1*32]
+    ldp         q18, q26, [x1, #2*32]
+    ldp         q19, q27, [x1, #3*32]
+    ldp         q20, q28, [x1, #4*32]
+    ldp         q21, q29, [x1, #5*32]
+    ldp         q22, q30, [x1, #6*32]
+    ldp         q23, q31, [x1, #7*32]
+    add         x1,  x1,  #8*32
+
+    IDCT8_1D_4S v16, v17, v18, v19, v20, v21, v22, v23
+    IDCT8_1D_4S v24, v25, v26, v27, v28, v29, v30, v31
+
+    transpose4x4.s v16, v17, v18, v19, v0, v1, v2, v3
+    transpose4x4.s v20, v21, v22, v23, v4, v5, v6, v7
+    transpose4x4.s v24, v25, v26, v27, v0, v1, v2, v3
+    transpose4x4.s v28, v29, v30, v31, v4, v5, v6, v7
+
+    IDCT8_1D_4S v16, v17, v18, v19, v24, v25, v26, v27
+    IDCT8_1D_4S v20, v21, v22, v23, v28, v29, v30, v31
+
+    sqrshrn     v16.4h, v16.4s, #6
+    sqrshrn     v17.4h, v17.4s, #6
+    sqrshrn     v18.4h, v18.4s, #6
+    sqrshrn     v19.4h, v19.4s, #6
+    sqrshrn     v24.4h, v24.4s, #6
+    sqrshrn     v25.4h, v25.4s, #6
+    sqrshrn     v26.4h, v26.4s, #6
+    sqrshrn     v27.4h, v27.4s, #6
+    ld1         {v0.8h}, [x3], x2
+    sqrshrn2    v16.8h, v20.4s, #6
+    ld1         {v1.8h}, [x3], x2
+    sqrshrn2    v17.8h, v21.4s, #6
+    ld1         {v2.8h}, [x3], x2
+    sqrshrn2    v18.8h, v22.4s, #6
+    ld1         {v3.8h}, [x3], x2
+    sqrshrn2    v19.8h, v23.4s, #6
+    ld1         {v4.8h}, [x3], x2
+    sqrshrn2    v24.8h, v28.4s, #6
+    ld1         {v5.8h}, [x3], x2
+    sqrshrn2    v25.8h, v29.4s, #6
+    ld1         {v6.8h}, [x3], x2
+    sqrshrn2    v26.8h, v30.4s, #6
+    ld1         {v7.8h}, [x3]
+    sqrshrn2    v27.8h, v31.4s, #6
+    movi        v30.8h, #0
+    mvni        v31.8h, #0xfc, lsl #8
+
+    ADD_CLIP    v0, v16
+    ADD_CLIP    v1, v17
+    ADD_CLIP    v2, v18
+    ADD_CLIP    v3, v19
+    ADD_CLIP    v4, v24
+    ADD_CLIP    v5, v25
+    ADD_CLIP    v6, v26
+    ADD_CLIP    v7, v27
+    st1         {v0.8h}, [x0], x2
+    st1         {v1.8h}, [x0], x2
+    st1         {v2.8h}, [x0], x2
+    st1         {v3.8h}, [x0], x2
+    st1         {v4.8h}, [x0], x2
+    st1         {v5.8h}, [x0], x2
+    st1         {v6.8h}, [x0], x2
+    st1         {v7.8h}, [x0], x2
+    ret
+endfunc
+
+function add16x16_idct8_neon, export=1
+    mov             x7,  x30
+    bl              X(add8x8_idct8_neon)
+    sub             x0,  x0,  #8*FDEC_STRIDE*2-16
+    bl              X(add8x8_idct8_neon)
+    sub             x0,  x0,  #16
+    bl              X(add8x8_idct8_neon)
+    sub             x0,  x0,  #8*FDEC_STRIDE*2-16
+    mov             x30, x7
+    b               X(add8x8_idct8_neon)
+endfunc
+
+function add8x8_idct_dc_neon, export=1
+    mov         x2,  #FDEC_STRIDE*2
+    mov         x3,  x0
+    ld1         {v16.4s}, [x1]
+    movi        v30.8h, #0
+    mvni        v31.8h, #0xfc, lsl #8
+    sqrshrn     v16.4h, v16.4s, #6
+    zip1        v16.8h, v16.8h, v16.8h
+    zip2        v17.4s, v16.4s, v16.4s          // dc2 x4, dc3 x4
+    zip1        v16.4s, v16.4s, v16.4s          // dc0 x4, dc1 x4
+.irp dc, v16, v17
+    ld1         {v0.8h}, [x3], x2
+    ld1         {v1.8h}, [x3], x2
+    ld1         {v2.8h}, [x3], x2
+    ld1         {v3.8h}, [x3], x2
+    ADD_CLIP    v0, \dc
+    ADD_CLIP    v1, \dc
+    ADD_CLIP    v2, \dc
+    ADD_CLIP    v3, \dc
+    st1         {v0.8h}, [x0], x2
+    st1         {v1.8h}, [x0], x2
+    st1         {v2.8h}, [x0], x2
+    st1         {v3.8h}, [x0], x2
+.endr
+    ret
+endfunc
+
+function add16x16_idct_dc_neon, export=1
+    mov         x2,  #FDEC_STRIDE*2
+    mov         x3,  x0
+    mov         w4,  #4
+    movi        v30.8h, #0
+    mvni        v31.8h, #0xfc, lsl #8
+1:
+    ld1         {v16.4s}, [x1], #16
+    subs        w4,  w4,  #1
+    sqrshrn     v16.4h, v16.4s, #6
+    ld1         {v0.8h,v1.8h}, [x3], x2
+    zip1        v16.8h, v16.8h, v16.8h
+    ld1         {v2.8h,v3.8h}, [x3], x2
+    zip2        v17.4s, v16.4s, v16.4s
+    ld1         {v4.8h,v5.8h}, [x3], x2
+    zip1        v16.4s, v16.4s, v16.4s
+    ld1         {v6.8h,v7.8h}, [x3], x2
+    ADD_CLIP    v0, v16
+    ADD_CLIP    v1, v17
+    ADD_CLIP    v2, v16
+    ADD_CLIP    v3, v17
+    ADD_CLIP    v4, v16
+    ADD_CLIP    v5, v17
+    ADD_CLIP    v6, v16
+    ADD_CLIP    v7, v17
+    st1         {v0.8h,v1.8h}, [x0], x2
+    st1         {v2.8h,v3.8h}, [x0], x2
+    st1         {v4.8h,v5.8h}, [x0], x2
+    st1         {v6.8h,v7.8h}, [x0], x2
+    b.gt        1b
+    ret
+endfunc
+
+.macro sub4x4x2_dct_dc, dst, t0, t1, t2, t3, t4, t5, t6, t7
+    ld1         {\t0\().8h}, [x1], x3
+    ld1         {\t1\().8h}, [x2], x4
+    ld1         {\t2\().8h}, [x1], x3
+    ld1         {\t3\().8h}, [x2], x4
+    sub         \t0\().8h,  \t0\().8h,  \t1\().8h
+    ld1         {\t4\().8h}, [x1], x3
+    ld1         {\t5\().8h}, [x2], x4
+    sub         \t1\().8h,  \t2\().8h,  \t3\().8h
+    ld1         {\t6\().8h}, [x1], x3
+    ld1         {\t7\().8h}, [x2], x4
+    add         \dst\().8h, \t0\().8h,  \t1\().8h
+    sub         \t2\().8h,  \t4\().8h,  \t5\().8h
+    sub         \t3\().8h,  \t6\().8h,  \t7\().8h
+    add         \dst\().8h, \dst\().8h, \t2\().8h
+    add         \dst\().8h, \dst\().8h, \t3\().8h
+.endm
+
+function sub8x8_dct_dc_neon, export=1
+    mov         x3,  #FENC_STRIDE*2
+    mov         x4,  #FDEC_STRIDE*2
+
+    sub4x4x2_dct_dc v0, v16, v17, v18, v19, v20, v21, v22, v23
+    sub4x4x2_dct_dc v1, v24, v25, v26, v27, v28, v29, v30, v31
+
+    addp        v0.8h,  v0.8h,  v1.8h
+    addp        v0.8h,  v0.8h,  v0.8h           // the 4 block sums, at most 16 * 1023
+    transpose   v2.4h,  v3.4h,  v0.4h,  v0.4h
+    SUMSUB_AB   v4.4h,  v5.4h,  v2.4h,  v3.4h   // d0 d0 d1 d1, d2 d2 d3 d3
+    uzp1        v4.4h,  v4.4h,  v5.4h           // d0 d1 d2 d3
+    transpose   v2.4h,  v3.4h,  v4.4h,  v4.4h
+    saddl       v0.4s,  v2.4h,  v3.4h
+    ssubl       v1.4s,  v2.4h,  v3.4h
+    trn1        v0.4s,  v0.4s,  v1.4s
+    st1         {v0.4s}, [x0]
+    ret
+endfunc
+
+function sub8x16_dct_dc_neon, export=1
+    mov         x3,  #FENC_STRIDE*2
+    mov         x4,  #FDEC_STRIDE*2
+    sub4x4x2_dct_dc v0, v16, v17, v18, v19, v20, v21, v22, v23
+    sub4x4x2_dct_dc v1, v24, v25, v26, v27, v28, v29, v30, v31
+    sub4x4x2_dct_dc v2, v16, v17, v18, v19, v20, v21, v22, v23
+    sub4x4x2_dct_dc v3, v24, v25, v26, v27, v28, v29, v30, v31
+
+    addp        v0.8h,  v0.8h,  v1.8h
+    addp        v2.8h,  v2.8h,  v3.8h
+    addp        v0.8h,  v0.8h,  v2.8h           // the 8 block sums
+    uzp1        v1.8h,  v0.8h,  v0.8h
+    uzp2        v2.8h,  v0.8h,  v0.8h
+    SUMSUB_AB   v4.4h,  v5.4h,  v1.4h,  v2.4h   // b0-b3, b4-b7
+    uzp1        v6.4h,  v4.4h,  v5.4h           // b0 b2 b4 b6
+    uzp2        v7.4h,  v4.4h,  v5.4h           // b1 b3 b5 b7
+    saddl       v2.4s,  v6.4h,  v7.4h
+    ssubl       v3.4s,  v6.4h,  v7.4h
+    addp        v4.4s,  v2.4s,  v3.4s
+    uzp1        v5.4s,  v2.4s,  v3.4s
+    uzp2        v6.4s,  v2.4s,  v3.4s
+    sub         v5.4s,  v5.4s,  v6.4s
+    zip1        v0.2d,  v4.2d,  v5.2d
+    zip2        v1.2d,  v5.2d,  v4.2d
+    st1         {v0.4s,v1.4s}, [x0]
+    ret
+endfunc
+#endif // BIT_DEPTH == 8
 
 function zigzag_interleave_8x8_cavlc_neon, export=1
     mov         x3,  #7

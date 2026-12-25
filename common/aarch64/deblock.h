@@ -27,9 +27,9 @@
 #define X264_AARCH64_DEBLOCK_H
 
 #define x264_deblock_v_luma_neon x264_template(deblock_v_luma_neon)
-void x264_deblock_v_luma_neon  ( uint8_t *pix, intptr_t stride, int alpha, int beta, int8_t *tc0 );
+void x264_deblock_v_luma_neon  ( pixel *pix, intptr_t stride, int alpha, int beta, int8_t *tc0 );
 #define x264_deblock_h_luma_neon x264_template(deblock_h_luma_neon)
-void x264_deblock_h_luma_neon  ( uint8_t *pix, intptr_t stride, int alpha, int beta, int8_t *tc0 );
+void x264_deblock_h_luma_neon  ( pixel *pix, intptr_t stride, int alpha, int beta, int8_t *tc0 );
 #define x264_deblock_v_chroma_neon x264_template(deblock_v_chroma_neon)
 void x264_deblock_v_chroma_neon( uint8_t *pix, intptr_t stride, int alpha, int beta, int8_t *tc0 );
 #define x264_deblock_h_chroma_neon x264_template(deblock_h_chroma_neon)

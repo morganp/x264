@@ -777,6 +777,15 @@ void x264_deblock_init( uint32_t cpu, x264_deblock_function_t *pf, int b_mbaff )
     }
 #endif
 
+#if HIGH_BIT_DEPTH && HAVE_AARCH64
+    if( cpu&X264_CPU_NEON )
+    {
+        pf->deblock_luma[1] = x264_deblock_v_luma_neon;
+        pf->deblock_luma[0] = x264_deblock_h_luma_neon;
+        pf->deblock_strength = x264_deblock_strength_neon;
+    }
+#endif
+
 #if !HIGH_BIT_DEPTH
 #if HAVE_ALTIVEC
     if( cpu&X264_CPU_ALTIVEC )

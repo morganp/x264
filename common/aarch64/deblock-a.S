@@ -95,6 +95,8 @@
     sqxtun2         v0.16b,  v24.8h
 .endm
 
+#if BIT_DEPTH == 8
+
 function deblock_v_luma_neon, export=1
     h264_loop_filter_start
 
@@ -166,6 +168,141 @@ function deblock_h_luma_neon, export=1
 
     ret
 endfunc
+
+#endif // BIT_DEPTH == 8
+
+#if BIT_DEPTH == 10
+
+// Filters 8 columns of 16 bit pixels.
+// in: v20 = p2, v18 = p1, v16 = p0, v0 = q0, v2 = q1, v4 = q2, \tc0 = tc0 per column, negative to skip
+//     v29 = pixel max, v30 = alpha, v31 = beta
+// out: v18 = p1, v16 = p0, v0 = q0, v2 = q1
+.macro h264_loop_filter_luma_10 tc0
+    uabd            v21.8h,  v16.8h,  v0.8h         // abs(p0 - q0)
+    uabd            v28.8h,  v18.8h,  v16.8h        // abs(p1 - p0)
+    uabd            v26.8h,  v2.8h,   v0.8h         // abs(q1 - q0)
+    cmhi            v21.8h,  v30.8h,  v21.8h        // < alpha
+    cmhi            v28.8h,  v31.8h,  v28.8h        // < beta
+    cmhi            v26.8h,  v31.8h,  v26.8h        // < beta
+    cmge            v23.8h,  \tc0\().8h, #0
+    and             v21.16b, v21.16b, v28.16b
+    and             v26.16b, v26.16b, v23.16b
+    uabd            v17.8h,  v20.8h,  v16.8h        // abs(p2 - p0)
+    uabd            v19.8h,  v4.8h,   v0.8h         // abs(q2 - q0)
+    and             v21.16b, v21.16b, v26.16b
+    cmhi            v17.8h,  v31.8h,  v17.8h        // < beta
+    cmhi            v19.8h,  v31.8h,  v19.8h        // < beta
+    and             \tc0\().16b, \tc0\().16b, v21.16b
+    and             v17.16b, v17.16b, v21.16b
+    and             v19.16b, v19.16b, v21.16b
+    sub             v21.8h,  \tc0\().8h, v17.8h
+    urhadd          v28.8h,  v16.8h,  v0.8h
+    sub             v21.8h,  v21.8h,  v19.8h        // tc, 0 where nothing is filtered
+
+    sub             v26.8h,  v0.8h,   v16.8h
+    shl             v26.8h,  v26.8h,  #2
+    add             v26.8h,  v26.8h,  v18.8h
+    sub             v26.8h,  v26.8h,  v2.8h
+    neg             v22.8h,  v21.8h
+    srshr           v26.8h,  v26.8h,  #3
+    smin            v26.8h,  v26.8h,  v21.8h
+    smax            v26.8h,  v26.8h,  v22.8h        // delta
+
+    uhadd           v20.8h,  v20.8h,  v28.8h
+    uhadd           v28.8h,  v4.8h,   v28.8h
+    add             v22.8h,  v18.8h,  \tc0\().8h
+    sub             v23.8h,  v18.8h,  \tc0\().8h
+    add             v24.8h,  v2.8h,   \tc0\().8h
+    sub             v25.8h,  v2.8h,   \tc0\().8h
+    smin            v20.8h,  v20.8h,  v22.8h
+    smin            v28.8h,  v28.8h,  v24.8h
+    smax            v20.8h,  v20.8h,  v23.8h
+    smax            v28.8h,  v28.8h,  v25.8h
+    movi            v22.8h,  #0
+    add             v16.8h,  v16.8h,  v26.8h
+    sub             v0.8h,   v0.8h,   v26.8h
+    bit             v18.16b, v20.16b, v17.16b
+    bit             v2.16b,  v28.16b, v19.16b
+    smax            v16.8h,  v16.8h,  v22.8h
+    smax            v0.8h,   v0.8h,   v22.8h
+    smin            v16.8h,  v16.8h,  v29.8h
+    smin            v0.8h,   v0.8h,   v29.8h
+.endm
+
+// out: v5 = tc0 of columns 0-7, v6 = tc0 of columns 8-15
+.macro h264_loop_filter_start_10
+    h264_loop_filter_start
+    add             x1,  x1,  x1
+    sxtl            v24.8h,  v24.8b
+    dup             v30.8h,  w2                     // alpha
+    zip1            v24.8h,  v24.8h,  v24.8h
+    dup             v31.8h,  w3                     // beta
+    zip1            v5.8h,   v24.8h,  v24.8h
+    mvni            v29.8h,  #0xfc, lsl #8
+    zip2            v6.8h,   v24.8h,  v24.8h
+.endm
+
+function deblock_v_luma_neon, export=1
+    h264_loop_filter_start_10
+    sub             x2,  x0,  x1, lsl #1
+    mov             x5,  #16
+    sub             x2,  x2,  x1                    // p2
+
+.irp tc0, v5, v6
+    mov             x3,  x2
+    ld1             {v20.8h}, [x3], x1
+    mov             x4,  x3
+    ld1             {v18.8h}, [x3], x1
+    ld1             {v16.8h}, [x3], x1
+    ld1             {v0.8h},  [x3], x1
+    ld1             {v2.8h},  [x3], x1
+    ld1             {v4.8h},  [x3]
+    add             x2,  x2,  x5
+
+    h264_loop_filter_luma_10 \tc0
+
+    st1             {v18.8h}, [x4], x1
+    st1             {v16.8h}, [x4], x1
+    st1             {v0.8h},  [x4], x1
+    st1             {v2.8h},  [x4]
+.endr
+    ret
+endfunc
+
+function deblock_h_luma_neon, export=1
+    h264_loop_filter_start_10
+    sub             x2,  x0,  #8                    // p3
+    sub             x4,  x0,  #4                    // p1
+
+.irp tc0, v5, v6
+    ld1             {v7.8h},  [x2], x1
+    ld1             {v20.8h}, [x2], x1
+    ld1             {v18.8h}, [x2], x1
+    ld1             {v16.8h}, [x2], x1
+    ld1             {v0.8h},  [x2], x1
+    ld1             {v2.8h},  [x2], x1
+    ld1             {v4.8h},  [x2], x1
+    ld1             {v27.8h}, [x2], x1
+
+    transpose8x8.h  v7, v20, v18, v16, v0, v2, v4, v27, v21, v23
+
+    h264_loop_filter_luma_10 \tc0
+
+    transpose4x8.h  v18, v16, v0, v2, v21, v22, v23, v24
+
+    st1             {v18.d}[0], [x4], x1
+    st1             {v16.d}[0], [x4], x1
+    st1             {v0.d}[0],  [x4], x1
+    st1             {v2.d}[0],  [x4], x1
+    st1             {v18.d}[1], [x4], x1
+    st1             {v16.d}[1], [x4], x1
+    st1             {v0.d}[1],  [x4], x1
+    st1             {v2.d}[1],  [x4], x1
+.endr
+    ret
+endfunc
+
+#endif // BIT_DEPTH == 10
 
 .macro h264_loop_filter_start_intra
     orr             w4,  w2,  w3

@@ -895,6 +895,21 @@ static int check_pixel( uint32_t cpu_ref, uint32_t cpu_new )
     return ret;
 }
 
+/* Full range residuals with the signs of the 8 point and 4 point basis functions, or random signs.
+ * These give the largest values at each stage of the transforms. i: 0 to DCT_EXTREMES-1 */
+#define DCT_EXTREMES (2*9*9+32)
+static void dct_extreme_residual( pixel *enc, pixel *dec, int i )
+{
+    static const uint8_t signs[9] = { 0x00, 0xf0, 0x3c, 0x8e, 0x66, 0xb2, 0x5a, 0xaa, 0xcc };
+    for( int y = 0; y < 16; y++, enc += FENC_STRIDE, dec += FDEC_STRIDE )
+        for( int x = 0; x < 16; x++ )
+        {
+            int neg = i < 2*9*9 ? ((signs[i/2%9] >> (x&7)) ^ (signs[i/2/9] >> (y&7)) ^ i) & 1 : rand() & 1;
+            enc[x] = neg ? 0 : PIXEL_MAX;
+            dec[x] = neg ? PIXEL_MAX : 0;
+        }
+}
+
 static int check_dct( uint32_t cpu_ref, uint32_t cpu_new )
 {
     x264_dct_function_t dct_c;
@@ -981,6 +996,18 @@ static int check_dct( uint32_t cpu_ref, uint32_t cpu_new )
             enc += 16*FENC_STRIDE; \
             dec += 16*FDEC_STRIDE; \
         } \
+        for( int j = 0; j < DCT_EXTREMES; j++ ) \
+        { \
+            dct_extreme_residual( enc, dec, j ); \
+            call_c1( dct_c.name, t1, enc, dec ); \
+            call_a1( dct_asm.name, t2, enc, dec ); \
+            if( memcmp( t1, t2, size*sizeof(dctcoef) ) ) \
+            { \
+                ok = 0; \
+                fprintf( stderr, #name " [FAILED] (extreme %d)\n", j ); \
+                break; \
+            } \
+        } \
     }
     ok = 1; used_asm = 0;
     TEST_DCT( sub4x4_dct, dct1[0], dct2[0], 16 );
@@ -998,19 +1025,21 @@ static int check_dct( uint32_t cpu_ref, uint32_t cpu_new )
 
     // fdct and idct are denormalized by different factors, so quant/dequant
     // is needed to force the coefs into the right range.
-    dct_c.sub16x16_dct( dct4, pbuf1, pbuf2 );
-    dct_c.sub16x16_dct8( dct8, pbuf1, pbuf2 );
-    for( int i = 0; i < 16; i++ )
-    {
-        qf.quant_4x4( dct4[i], h->quant4_mf[CQM_4IY][20], h->quant4_bias[CQM_4IY][20] );
-        qf.dequant_4x4( dct4[i], h->dequant4_mf[CQM_4IY], 20 );
+#define GET_COEFS( fenc, fdec, qp ) \
+    dct_c.sub16x16_dct( dct4, fenc, fdec ); \
+    dct_c.sub16x16_dct8( dct8, fenc, fdec ); \
+    for( int i = 0; i < 16; i++ ) \
+    { \
+        qf.quant_4x4( dct4[i], h->quant4_mf[CQM_4IY][qp], h->quant4_bias[CQM_4IY][qp] ); \
+        qf.dequant_4x4( dct4[i], h->dequant4_mf[CQM_4IY], qp ); \
+    } \
+    for( int i = 0; i < 4; i++ ) \
+    { \
+        qf.quant_8x8( dct8[i], h->quant8_mf[CQM_8IY][qp], h->quant8_bias[CQM_8IY][qp] ); \
+        qf.dequant_8x8( dct8[i], h->dequant8_mf[CQM_8IY], qp ); \
     }
-    for( int i = 0; i < 4; i++ )
-    {
-        qf.quant_8x8( dct8[i], h->quant8_mf[CQM_8IY][20], h->quant8_bias[CQM_8IY][20] );
-        qf.dequant_8x8( dct8[i], h->dequant8_mf[CQM_8IY], 20 );
-    }
-    x264_cqm_delete( h );
+
+    GET_COEFS( pbuf1, pbuf2, 20 );
 
 #define TEST_IDCT( name, src ) \
     if( dct_asm.name != dct_ref.name ) \
@@ -1044,6 +1073,50 @@ static int check_dct( uint32_t cpu_ref, uint32_t cpu_new )
     TEST_IDCT( add16x16_idct8, dct8 );
     report( "add_idct8 :" );
 #undef TEST_IDCT
+
+    /* random and extreme residuals, added to the prediction they were made from */
+#define TEST_IDCT( name, src ) \
+    if( ok && dct_asm.name != dct_ref.name ) \
+    { \
+        set_func_name( #name ); \
+        used_asm = 1; \
+        memcpy( pbuf3, dec, 32*32 * SIZEOF_PIXEL ); \
+        memcpy( pbuf4, dec, 32*32 * SIZEOF_PIXEL ); \
+        memcpy( dct1, src, 256 * sizeof(dctcoef) ); \
+        memcpy( dct2, src, 256 * sizeof(dctcoef) ); \
+        call_c1( dct_c.name, pbuf3, (void*)dct1 ); \
+        call_a1( dct_asm.name, pbuf4, (void*)dct2 ); \
+        if( memcmp( pbuf3, pbuf4, 32*32 * SIZEOF_PIXEL ) ) \
+        { \
+            ok = 0; \
+            fprintf( stderr, #name " [FAILED] (residual %d, qp %d)\n", j, qp ); \
+        } \
+    }
+    ok = 1; used_asm = 0;
+    for( int j = 0; j < 2*DCT_EXTREMES; j++ )
+    {
+        ALIGNED_ARRAY_64( pixel, enc, [16*FENC_STRIDE] );
+        ALIGNED_ARRAY_64( pixel, dec, [32*32] );
+        int qp = rand() % (QP_MAX_SPEC+1);
+        for( int i = 0; i < 32*32; i++ )
+            dec[i] = rand() & PIXEL_MAX;
+        for( int i = 0; i < 16*FENC_STRIDE; i++ )
+            enc[i] = rand() & PIXEL_MAX;
+        if( j < DCT_EXTREMES )
+            dct_extreme_residual( enc, dec, j );
+        GET_COEFS( enc, dec, qp );
+        TEST_IDCT( add4x4_idct, dct4 );
+        TEST_IDCT( add8x8_idct, dct4 );
+        TEST_IDCT( add8x8_idct_dc, dct4 );
+        TEST_IDCT( add16x16_idct, dct4 );
+        TEST_IDCT( add16x16_idct_dc, dct4 );
+        TEST_IDCT( add8x8_idct8, dct8 );
+        TEST_IDCT( add16x16_idct8, dct8 );
+    }
+    report( "add_idct range :" );
+#undef TEST_IDCT
+#undef GET_COEFS
+    x264_cqm_delete( h );
 
 #define TEST_DCTDC( name )\
     ok = 1; used_asm = 0;\
@@ -1970,7 +2043,7 @@ static int check_deblock( uint32_t cpu_ref, uint32_t cpu_new )
     x264_deblock_function_t db_a;
     int ret = 0, ok = 1, used_asm = 0;
     int alphas[36], betas[36];
-    int8_t tcs[36][4];
+    int8_t tcs[36][4], tcs_luma[36][4];
 
     x264_deblock_init( 0, &db_c, 0 );
     x264_deblock_init( cpu_ref, &db_ref, 0 );
@@ -1984,17 +2057,28 @@ static int check_deblock( uint32_t cpu_ref, uint32_t cpu_new )
         tcs[i][0] = tcs[i][3] = (c+6)/10 << (BIT_DEPTH-8);
         tcs[i][1] = (c+7)/15 << (BIT_DEPTH-8);
         tcs[i][2] = (c+9)/20 << (BIT_DEPTH-8);
+        /* luma edges with bS 0 have a negative tc0 and are skipped */
+        for( int j = 0; j < 4; j++ )
+            tcs_luma[i][j] = (i&3) == 3 && (rand()&1) ? -(1 << (BIT_DEPTH-8)) : tcs[i][j];
         a = a*9/10;
         c = c*9/10;
     }
 
 #define TEST_DEBLOCK( name, align, ... ) \
-    for( int i = 0; i < 36; i++ ) \
+    for( int k = 0; k < 5*36; k++ ) \
     { \
+        int i = k % 36; \
         intptr_t off = 8*32 + (i&15)*4*!align; /* benchmark various alignments of h filter */ \
         for( int j = 0; j < 1024; j++ ) \
-            /* two distributions of random to excersize different failure modes */ \
-            pbuf3[j] = rand() & (i&1 ? 0xf : PIXEL_MAX ); \
+        { \
+            /* five distributions of random to excersize different failure modes */ \
+            int dist = (i + k/36) % 5; \
+            pbuf3[j] = rand() & (dist == 0 ? PIXEL_MAX : dist == 1 ? 0xf : (0x20 << (BIT_DEPTH-8)) - 1); \
+            if( dist >= 3 ) /* differences close to alpha and beta */ \
+                pbuf3[j] = X264_MIN( (rand()&1 ? alphas[i] : rand()&1 ? betas[i] : 0) + (rand()&3), PIXEL_MAX ); \
+            if( dist == 4 ) \
+                pbuf3[j] = PIXEL_MAX - pbuf3[j]; \
+        } \
         memcpy( pbuf4, pbuf3, 1024 * SIZEOF_PIXEL ); \
         if( db_a.name != db_ref.name ) \
         { \
@@ -2013,8 +2097,8 @@ static int check_deblock( uint32_t cpu_ref, uint32_t cpu_new )
         } \
     }
 
-    TEST_DEBLOCK( deblock_luma[0], 0, tcs[i] );
-    TEST_DEBLOCK( deblock_luma[1], 1, tcs[i] );
+    TEST_DEBLOCK( deblock_luma[0], 0, tcs_luma[i] );
+    TEST_DEBLOCK( deblock_luma[1], 1, tcs_luma[i] );
     TEST_DEBLOCK( deblock_h_chroma_420, 0, tcs[i] );
     TEST_DEBLOCK( deblock_h_chroma_422, 0, tcs[i] );
     TEST_DEBLOCK( deblock_chroma_420_mbaff, 0, tcs[i] );

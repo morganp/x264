@@ -201,6 +201,12 @@ MACH    .const_data
     transpose   \v2\().8h,  \v3\().8h,  \t2\().8h,  \t3\().8h
 .endm
 
+.macro transpose4x4.s v0, v1, v2, v3, t0, t1, t2, t3
+    transpose   \t0\().4s,  \t1\().4s,  \v0\().4s,  \v1\().4s
+    transpose   \t2\().4s,  \t3\().4s,  \v2\().4s,  \v3\().4s
+    transpose   \v0\().2d,  \v2\().2d,  \t0\().2d,  \t2\().2d
+    transpose   \v1\().2d,  \v3\().2d,  \t1\().2d,  \t3\().2d
+.endm
 
 .macro transpose8x8.h r0, r1, r2, r3, r4, r5, r6, r7, r8, r9
     trn1        \r8\().8h,  \r0\().8h,  \r1\().8h

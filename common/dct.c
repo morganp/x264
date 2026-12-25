@@ -548,6 +548,27 @@ void x264_dct_init( uint32_t cpu, x264_dct_function_t *dctf )
         dctf->add16x16_idct_dc= x264_add16x16_idct_dc_avx;
     }
 #endif // HAVE_MMX
+#if HAVE_AARCH64
+    if( cpu&X264_CPU_NEON )
+    {
+        dctf->sub4x4_dct       = x264_sub4x4_dct_neon;
+        dctf->sub8x8_dct       = x264_sub8x8_dct_neon;
+        dctf->sub16x16_dct     = x264_sub16x16_dct_neon;
+        dctf->sub8x8_dct_dc    = x264_sub8x8_dct_dc_neon;
+        dctf->sub8x16_dct_dc   = x264_sub8x16_dct_dc_neon;
+        dctf->dct4x4dc         = x264_dct4x4dc_neon;
+        dctf->idct4x4dc        = x264_idct4x4dc_neon;
+        dctf->add4x4_idct      = x264_add4x4_idct_neon;
+        dctf->add8x8_idct      = x264_add8x8_idct_neon;
+        dctf->add16x16_idct    = x264_add16x16_idct_neon;
+        dctf->add8x8_idct_dc   = x264_add8x8_idct_dc_neon;
+        dctf->add16x16_idct_dc = x264_add16x16_idct_dc_neon;
+        dctf->sub8x8_dct8      = x264_sub8x8_dct8_neon;
+        dctf->sub16x16_dct8    = x264_sub16x16_dct8_neon;
+        dctf->add8x8_idct8     = x264_add8x8_idct8_neon;
+        dctf->add16x16_idct8   = x264_add16x16_idct8_neon;
+    }
+#endif
 #else // !HIGH_BIT_DEPTH
 #if HAVE_MMX
     if( cpu&X264_CPU_MMX )
